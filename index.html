@@ -59,6 +59,7 @@ h1{font-size:7.2cqw;color:var(--ink);text-shadow:0 .3cqw 0 #fffaf0b3}
 #fast{position:absolute;left:108%;white-space:nowrap;font-size:4cqw;font-weight:600;color:var(--ink)}
 #shelf{width:93cqw;height:49.2cqw;display:grid;grid-template-columns:repeat(4,1fr);overflow:visible;position:relative;grid-template-rows:repeat(3,1fr);margin-top:.8cqw}
 #shelf button:disabled{cursor:default;pointer-events:none}
+#shelf button[aria-disabled=true]{cursor:default}
 #shelf button{width:100%;height:100%;display:grid;place-items:center}
 /* Ad reward: every visible pail can be picked, including the upturned ones. */
 #shelf.picking button:enabled{outline:.5cqw dashed var(--teal);outline-offset:-1.2cqw;border-radius:4cqw}
@@ -1548,6 +1549,33 @@ function makeClips(rate) {
       }
     }
   }
+  // Glass: a bright contact tick, then a high, quickly fading ring whose
+  // partials sit at the inharmonic ratios of a struck glass shell.
+  function clink(track, delay, root, gain) {
+    const offset = Math.round(rate*delay)
+    let seed=offset+root*7, low=0
+    const cut=1-Math.exp(-tau*5200/rate)
+    for (let i=offset;i<Math.min(track.length,offset+rate*.006);i++) {
+      seed=(Math.imul(seed,1664525)+1013904223)>>>0
+      const x=seed/2147483648-1
+      low+=cut*(x-low)
+      const t=(i-offset)/rate
+      track[i]+=gain*.7*(x-low)*Math.exp(-t/.0012)
+    }
+    for (const [ratio,volume,decay] of [[1,1,.075],[2.71,.55,.045],[5.27,.3,.026],[8.62,.14,.014]]) {
+      for (let i=offset;i<track.length;i++) {
+        const t=(i-offset)/rate
+        if (t>decay*7) break
+        const envelope=(1-Math.exp(-t/.0002))*Math.exp(-t/decay)
+        track[i]+=gain*volume*envelope*Math.sin(tau*root*ratio*t)
+      }
+    }
+  }
+  // A valid tap on a bottle.
+  clips.clink = new Float32Array(Math.ceil(rate*.4))
+  clink(clips.clink,0,1480,.25)
+  clink(clips.clink,.009,2230,.07)
+  // The dull plastic knock now answers a tap that cannot be played.
   clips.tap = new Float32Array(Math.ceil(rate*.19))
   knock(clips.tap,0,318,.30)
   knock(clips.tap,.017,518,.078)
@@ -1702,7 +1730,7 @@ class GameSound {
   }
 
   placeBucket() {
-    this.play('tap')
+    this.play('clink')
     this.play('place')
   }
 
@@ -2389,7 +2417,9 @@ function refill(i, advance=false) {
   const row = Math.floor(i/COLUMNS)
   const button = tiles[i], b = g.columns[i%COLUMNS][row]
   button.replaceChildren()
-  button.disabled = !b || (row > 0 && !picking)
+  // Back-row bottles still take a tap, which answers with a dull knock.
+  button.disabled = !b
+  button.setAttribute('aria-disabled',String(row > 0 && !picking))
   button.removeAttribute('aria-label')
   if (!b) return
   button.setAttribute('aria-label',COLORS[b.color]+(b.big?' big bottle, ':' bottle, ')+b.remaining+' space left')
@@ -2457,13 +2487,23 @@ function start() {
   $('moving').replaceChildren()
   tiles = Array.from({length:COLUMNS*3}, (_,i)=>{
     const button = document.createElement('button')
-    button.onclick=()=>picking ? pick(i) : i < COLUMNS && load(i)
+    button.onclick=()=>picking ? pick(i) : i < COLUMNS ? load(i) : refuse(i)
     $('shelf').append(button)
     return button
   })
   tiles.forEach((_,i)=>refill(i))
   makeTrack()
   render()
+}
+// A bottle in the second or third row cannot be played yet: a dull knock and
+// a small shake. While a tool is being used the tap means something else.
+function refuse(i) {
+  if (targeting) return
+  audio.unlock()
+  audio.play('tap')
+  // Wobble in place, pivoting where the bottle meets the sand.
+  const icon = tiles[i].querySelector('.pail')
+  if (icon) animate(icon,[{transform:'rotate(0deg)'},{transform:'rotate(-6deg)'},{transform:'rotate(5deg)'},{transform:'rotate(-3deg)'},{transform:'rotate(0deg)'}],260)
 }
 function load(i) {
   platform.play()
@@ -2608,7 +2648,7 @@ function launch(b) {
   // Grains already left the grid: draw them in place until they are taken.
   if (reduced) { el.remove(); rocket=null }
   audio.unlock()
-  audio.play('tap')
+  audio.play('clink')
   render()
 }
 function rocketAt(t) {
